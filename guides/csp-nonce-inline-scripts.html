@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSP Nonce for Inline Scripts — Remove unsafe-inline from Your Content-Security-Policy | HardenCheck</title>
+<meta name="description" content="Your inline scripts break the moment you add a Content-Security-Policy. The fix is nonces — not unsafe-inline. This guide shows how CSP nonces work, how to generate them server-side in Express, Next.js, Django and Rails, and how to verify your policy with HardenCheck.">
+<link rel="canonical" href="https://labs.copperbaytech.com/hardencheck/guides/csp-nonce-inline-scripts.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="HardenCheck">
+<meta property="og:title" content="CSP Nonce for Inline Scripts — Remove unsafe-inline from Your Content-Security-Policy">
+<meta property="og:description" content="Your inline scripts break the moment you add a Content-Security-Policy. The fix is nonces — not unsafe-inline. This guide shows how CSP nonces work, how to generate them server-side in Express, Next.js, Django and Rails, and how to verify your policy with HardenCheck.">
+<meta property="og:url" content="https://labs.copperbaytech.com/hardencheck/guides/csp-nonce-inline-scripts.html">
+<meta property="og:image" content="https://labs.copperbaytech.com/hardencheck/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#faf8f4">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"CSP Nonce for Inline Scripts — Remove unsafe-inline from Your Content-Security-Policy","description":"Adding 'unsafe-inline' to script-src neutralises the most important XSS protection CSP provides. Nonces are the correct solution: a cryptographically random token generated fresh on every request, stamped on each legitimate inline script, and included in the header. The browser runs only nonce-matching scripts. This guide explains how nonces work, how to generate them in Express, Next.js middleware, Django (django-csp), and Rails (secure_headers), and how to combine nonces with strict-dynamic for tag managers.","author":{"@type":"Organization","name":"Copper Bay Labs","url":"https://copperbaytech.com"},"publisher":{"@type":"Organization","name":"Copper Bay Labs","url":"https://copperbaytech.com"},"datePublished":"2026-11-29","dateModified":"2026-11-29","mainEntityOfPage":"https://labs.copperbaytech.com/hardencheck/guides/csp-nonce-inline-scripts.html","mainEntity":{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is a CSP nonce and how does it work?","acceptedAnswer":{"@type":"Answer","text":"A nonce (number used once) is a cryptographically random, base64-encoded string generated fresh on every HTTP response. You include the same nonce value in the Content-Security-Policy header (as 'nonce-BASE64VALUE' in script-src) and in the nonce attribute of each legitimate inline script tag. The browser only executes inline scripts whose nonce attribute matches the value in the header. Because the nonce changes on every request, an attacker who injects a script tag cannot know the current nonce and cannot make their injected script execute."}},{"@type":"Question","name":"Why is 'unsafe-inline' in script-src so dangerous?","acceptedAnswer":{"@type":"Answer","text":"Adding 'unsafe-inline' to script-src allows any inline script on the page to execute — including one an attacker injected via XSS. It eliminates the most important protection that Content-Security-Policy provides. With 'unsafe-inline', a CSP still blocks scripts from unexpected external domains, so it is not entirely worthless, but it no longer defends against the scenario CSP was primarily designed for: an attacker injecting a script block into your page through a vulnerability. Nonces preserve that protection while still allowing your own inline scripts to run."}},{"@type":"Question","name":"How do I generate a secure nonce server-side?","acceptedAnswer":{"@type":"Answer","text":"Use a cryptographically secure random number generator. In Node.js: crypto.randomBytes(16).toString('base64'). In Python: base64.b64encode(os.urandom(16)).decode(). In Ruby: SecureRandom.base64(16). The nonce must be at least 128 bits (16 bytes) of entropy. It must be generated fresh on every HTTP response — never reused across requests, never hardcoded, and never derived from predictable data like timestamps or user IDs."}},{"@type":"Question","name":"Can I use a nonce on a fully static site?","acceptedAnswer":{"@type":"Answer","text":"Not correctly. A static HTML file has a fixed nonce baked into its content. Once a user reads the page source, they know the nonce. Nonces are only secure when generated fresh per request by a server or edge function that injects the same value into both the HTTP header and the HTML. For fully static sites, use script hashes instead: compute SHA-256 of each inline script's exact content and include 'sha256-BASE64HASH' in script-src."}},{"@type":"Question","name":"Does a nonce replace 'unsafe-inline' completely?","acceptedAnswer":{"@type":"Answer","text":"Yes, in modern browsers. When script-src contains a nonce (e.g. 'nonce-abc123'), browsers treat 'unsafe-inline' in the same script-src as if it were absent — the nonce takes precedence. The recommended pattern is: script-src 'nonce-RANDOM' 'strict-dynamic' https: 'unsafe-inline' — where the last two values exist only for older browser compatibility and are ignored by any browser that supports nonces."}},{"@type":"Question","name":"What is the difference between a nonce and a hash in CSP?","acceptedAnswer":{"@type":"Answer","text":"Both allow specific inline scripts without 'unsafe-inline', but they work differently. A nonce is a per-request secret: a random value you generate for each response. A hash is based on the script's exact content: you compute SHA-256 of the script text and include the base64-encoded hash in script-src. Hashes are good for static inline scripts that never change; nonces are better for server-rendered content."}},{"@type":"Question","name":"Does HardenCheck check whether my CSP uses nonces?","acceptedAnswer":{"@type":"Answer","text":"HardenCheck grades your CSP strength from the response headers. It flags the presence of 'unsafe-inline' in script-src as a critical weakness and reports a higher score when it sees a nonce or hash pattern ('nonce-' or 'sha256-' / 'sha384-' / 'sha512-' in script-src). To test your policy, paste your raw HTTP response headers into HardenCheck's paste mode."}}]}}
+</script>
+<link rel="stylesheet" href="../styles.css?v=1">
+<style>
+  .doc .lede{font-size:clamp(17px,2.3vw,20px);color:var(--muted)}
+  .doc h2{scroll-margin-top:80px}
+  .doc h3{font-family:"Fraunces",Georgia,serif;font-weight:600;font-size:19px;margin:22px 0 6px;letter-spacing:-.01em}
+  .toc{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0 6px;padding:0;list-style:none}
+  .toc a{display:inline-block;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font-size:14px;font-weight:600;color:var(--muted)}
+  .toc a:hover{border-color:var(--bay);color:var(--ink);text-decoration:none}
+  .callout.warn-callout{background:var(--fail-bg);border-left-color:var(--fail);color:#5e2019}
+  .callout.tip-callout{background:var(--pass-bg);border-left-color:var(--pass);color:#1b4d30}
+  .callout.info-callout{background:var(--surface);border-left:4px solid var(--bay);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0}
+  .doc code.inline{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;background:var(--line-2);padding:2px 6px;border-radius:5px}
+  pre{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;margin:12px 0}
+  pre code{background:none;padding:0;font-size:inherit}
+  .severity-table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14px}
+  .severity-table th{text-align:left;padding:10px 12px;background:var(--surface);border-bottom:2px solid var(--line);font-weight:600}
+  .severity-table td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  .severity-table tr:last-child td{border-bottom:none}
+  .badge{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:4px;vertical-align:middle}
+  .badge.safe{background:#d4edda;color:#1b4d30}
+  .badge.caution{background:#fff3cd;color:#7a5500}
+  .badge.risky{background:var(--fail-bg);color:#5e2019}
+  .suite{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0 6px}
+  .suite a{display:block;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:var(--shadow);transition:box-shadow .15s,transform .15s,border-color .15s}
+  .suite a:hover{text-decoration:none;box-shadow:var(--shadow-lift);transform:translateY(-2px);border-color:var(--line-2)}
+  .suite .s-name{font-family:"Fraunces",serif;font-weight:600;font-size:17px;color:var(--ink);display:block;margin:0 0 4px}
+  .suite p{color:var(--muted);font-size:14px;margin:0}
+  .suite .s-tag{display:inline-block;margin-bottom:8px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--bay);background:var(--bay-tint,#e8f4f6);border:1px solid #cfe1e3;border-radius:6px;padding:2px 8px}
+  .faq-section{margin:18px 0}
+  .faq-section details{border-bottom:1px solid var(--line);padding:14px 0}
+  .faq-section details:first-child{border-top:1px solid var(--line)}
+  .faq-section summary{font-weight:600;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .faq-section summary::-webkit-details-marker{display:none}
+  .faq-section summary::after{content:"+";font-size:20px;color:var(--muted);flex-shrink:0}
+  .faq-section details[open] summary::after{content:"\2212"}
+  .faq-section details p,.faq-section details ul{margin:12px 0 4px;color:var(--muted)}
+  .coverage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0}
+  .coverage-card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+  .coverage-card h3{margin:0 0 6px;font-family:"Fraunces",Georgia,serif;font-weight:600;font-size:17px}
+  .coverage-card p{margin:0;font-size:14px;color:var(--muted)}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+
+<header class="masthead" role="banner">
+  <div class="wrap hdr-bar">
+    <a class="brand" href="../" aria-label="HardenCheck &mdash; go to homepage">
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+        <path d="M32 4 54 12 V30 C54 44 45 54 32 60 C19 54 10 44 10 30 V12 Z" fill="#bf6b3c"/>
+        <path d="M32 10 48 16 V30 C48 41 41.5 49 32 54 C22.5 49 16 41 16 30 V16 Z" fill="#14181f"/>
+        <rect x="23" y="22" width="18" height="3.4" rx="1.7" fill="#faf8f4"/>
+        <rect x="23" y="29" width="13" height="3.4" rx="1.7" fill="#7d8893"/>
+        <path d="M24 37.5 L30 43.5 L42 31.5" fill="none" stroke="#bf6b3c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="wordmark">HardenCheck</span>
+    </a>
+    <nav class="nav" aria-label="Primary navigation">
+      <a href="../about.html">How it works</a>
+      <a href="add-content-security-policy-header.html">CSP basics</a>
+      <a href="content-security-policy-strict-dynamic.html">strict-dynamic</a>
+      <a href="fix-cors-misconfiguration.html">CORS</a>
+      <a href="subresource-integrity-sri.html">SRI</a>
+      <a href="csp-nonce-inline-scripts.html" aria-current="page">CSP nonce</a>
+      <a href="../">Check my headers</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<article class="doc">
+  <div class="wrap narrow">
+    <p class="eyebrow" style="text-align:left">Security guide</p>
+    <h1>CSP Nonce for Inline Scripts</h1>
+    <p class="lede">The moment you add a <code class="inline">Content-Security-Policy</code> header, your inline scripts stop running. The tempting fix is <code class="inline">'unsafe-inline'</code> in <code class="inline">script-src</code> &mdash; but that undoes the most important XSS protection CSP provides. The correct fix is nonces: a cryptographically random token generated fresh on every request, stamped on each legitimate inline script, verified by the browser.</p>
+
+    <ul class="toc" aria-label="On this page">
+      <li><a href="#why-unsafe-inline">Why unsafe-inline breaks CSP</a></li>
+      <li><a href="#how-nonces-work">How nonces work</a></li>
+      <li><a href="#nonce-syntax">Nonce syntax: header and HTML</a></li>
+      <li><a href="#server-side">Server-side generation</a></li>
+      <li><a href="#strict-dynamic">Nonces + strict-dynamic</a></li>
+      <li><a href="#what-nonces-dont-protect">What nonces don't protect</a></li>
+      <li><a href="#verify">Verify with HardenCheck</a></li>
+      <li><a href="#faq">FAQ</a></li>
+    </ul>
+
+    <h2 id="why-unsafe-inline">Why <code class="inline">'unsafe-inline'</code> breaks CSP</h2>
+    <p>CSP&rsquo;s primary purpose is to block injected scripts. When an attacker finds an XSS vulnerability in your app &mdash; a reflected parameter, an unsanitised database value rendered into the page &mdash; they can inject a <code class="inline">&lt;script&gt;</code> block. Without CSP, that script runs. CSP&rsquo;s <code class="inline">script-src</code> directive is designed to stop it.</p>
+    <p>But <code class="inline">'unsafe-inline'</code> allows <em>all</em> inline scripts to run, with no discrimination &mdash; including one an attacker injected. The directive name says what it is:</p>
+    <pre><code>Content-Security-Policy: script-src 'self' 'unsafe-inline'</code></pre>
+    <p>With <code class="inline">'unsafe-inline'</code> present, CSP still blocks scripts loaded from unexpected external domains, so it is not entirely useless &mdash; but it no longer defends against the scenario it was primarily designed for: an attacker injecting a <code class="inline">&lt;script&gt;</code> block into your page through a vulnerability. The most common attack vector is wide open. HardenCheck flags this as a critical policy weakness.</p>
+
+    <div class="callout warn-callout">
+      <strong>Never add <code style="font-size:.88em;background:rgba(0,0,0,.08);padding:1px 5px;border-radius:4px">'unsafe-inline'</code> to fix a broken inline script.</strong> That is trading your most important XSS protection for a few lines of convenience. Use nonces instead.
+    </div>
+
+    <h2 id="how-nonces-work">How nonces work</h2>
+    <p>A nonce is a random 128-bit value your server generates fresh for each HTTP response. It appears in exactly two places:</p>
+    <ol>
+      <li>In the <code class="inline">Content-Security-Policy</code> header as <code class="inline">'nonce-BASE64VALUE'</code> inside <code class="inline">script-src</code>.</li>
+      <li>In the <code class="inline">nonce</code> attribute on each of your legitimate inline <code class="inline">&lt;script&gt;</code> tags.</li>
+    </ol>
+    <p>When the browser parses the page, it checks every inline script: does its <code class="inline">nonce</code> attribute match the value in the header? If yes, the script runs. If no &mdash; or if the nonce attribute is missing &mdash; the script is blocked.</p>
+    <p>Because the nonce is unguessable and generated fresh on every request, an attacker who injects a <code class="inline">&lt;script&gt;</code> block into your page cannot know the current value. Their injected script has no nonce, or a stale one, and the browser blocks it.</p>
+
+    <div class="callout info-callout">
+      <strong>Nonces are per-request secrets.</strong> They must be generated by a server or edge function &mdash; never hardcoded into static HTML. A nonce baked into a static file is visible to anyone who views source, and once known it is useless as a secret.
+    </div>
+
+    <h2 id="nonce-syntax">Nonce syntax: header and HTML</h2>
+    <p>The header includes the nonce token inside <code class="inline">script-src</code>:</p>
+    <pre><code>Content-Security-Policy: script-src 'nonce-rAnd0mBas364=' 'strict-dynamic';</code></pre>
+    <p>The matching inline script uses the same value as the <code class="inline">nonce</code> attribute &mdash; note it is <em>not</em> quoted in the attribute:</p>
+    <pre><code>&lt;script nonce="rAnd0mBas364="&gt;
+  // your inline code here
+&lt;/script&gt;</code></pre>
+    <p>External scripts loaded with <code class="inline">&lt;script src="..."&gt;</code> do not need a nonce when you use <code class="inline">'strict-dynamic'</code> &mdash; scripts loaded by a nonce-validated script inherit that trust automatically. See <a href="#strict-dynamic">Nonces + strict-dynamic</a> below.</p>
+
+    <h2 id="server-side">Server-side generation</h2>
+    <p>Generate a fresh nonce for every HTTP response using your platform&rsquo;s cryptographically secure random number generator. Never reuse a nonce across requests, never hardcode one, and never derive one from predictable data like timestamps or user IDs.</p>
+
+    <h3>Express / Node.js</h3>
+    <pre><code>const crypto = require('crypto');
+
+app.use((req, res, next) =&gt; {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  res.locals.nonce = nonce;
+  res.setHeader(
+    'Content-Security-Policy',
+    `script-src 'nonce-${nonce}' 'strict-dynamic' https: 'unsafe-inline'`
+  );
+  next();
+});</code></pre>
+    <p>In your template, reference the nonce on each inline script tag. EJS: <code class="inline">&lt;script nonce="&lt;%= nonce %&gt;"&gt;</code>. Handlebars: <code class="inline">&lt;script nonce="{{nonce}}"&gt;</code>. Pug syntax varies by version.</p>
+
+    <h3>Next.js App Router (middleware.ts)</h3>
+    <pre><code>import { NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+
+export function middleware(request: NextRequest) {
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
+  const csp = `script-src 'nonce-${nonce}' 'strict-dynamic' https: 'unsafe-inline'`;
+
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set('x-nonce', nonce);
+  requestHeaders.set('Content-Security-Policy', csp);
+
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set('Content-Security-Policy', csp);
+  return response;
+}</code></pre>
+    <p>In your root <code class="inline">layout.tsx</code>, read <code class="inline">headers().get('x-nonce')</code> and pass it to any <code class="inline">&lt;Script&gt;</code> or inline <code class="inline">&lt;script&gt;</code> tags that need it.</p>
+
+    <h3>Django (django-csp)</h3>
+    <pre><code>pip install django-csp</code></pre>
+    <pre><code># settings.py
+MIDDLEWARE = ['csp.middleware.CSPMiddleware', ...]
+CSP_SCRIPT_SRC = ["'self'"]
+CSP_INCLUDE_NONCE_IN = ['script-src']</code></pre>
+    <p>In templates: <code class="inline">&lt;script nonce="{{ request.csp_nonce }}"&gt;</code>.</p>
+
+    <h3>Rails (secure_headers gem)</h3>
+    <pre><code># Gemfile
+gem 'secure_headers'
+
+# config/initializers/secure_headers.rb
+SecureHeaders::Configuration.default do |c|
+  c.csp = {
+    script_src: ["'self'", :nonce]
+  }
+end</code></pre>
+    <p>In views: <code class="inline">&lt;script nonce="&lt;%= content_security_policy_nonce %&gt;"&gt;</code>.</p>
+
+    <h2 id="strict-dynamic">Nonces + <code class="inline">'strict-dynamic'</code></h2>
+    <p><code class="inline">'strict-dynamic'</code> is the production companion to nonces. Without it, every external script your nonce-carrying inline script dynamically loads would need its own nonce &mdash; or would be blocked. This breaks tag managers (Google Tag Manager, analytics), lazy-loaded modules, and any third-party script that injects further scripts at runtime.</p>
+    <p>With <code class="inline">'strict-dynamic'</code>, any script loaded by a nonce-validated script inherits that trust automatically. You no longer need to enumerate every CDN domain in <code class="inline">script-src</code>. The recommended production pattern is:</p>
+    <pre><code>Content-Security-Policy: script-src 'nonce-RANDOM' 'strict-dynamic' https: 'unsafe-inline';</code></pre>
+    <p>The trailing <code class="inline">https:</code> and <code class="inline">'unsafe-inline'</code> tokens exist only for backwards compatibility with older browsers that do not understand nonces or <code class="inline">'strict-dynamic'</code>. Any browser that supports nonces ignores both. For the full picture of how <code class="inline">'strict-dynamic'</code> propagates trust through dynamically loaded scripts, see the <a href="content-security-policy-strict-dynamic.html">strict-dynamic guide</a>.</p>
+
+    <h2 id="what-nonces-dont-protect">What nonces don&rsquo;t protect</h2>
+    <p>Nonces close the inline-script XSS door. They are not a complete security solution. Here is what else you need:</p>
+
+    <table class="severity-table">
+      <thead>
+        <tr><th>Threat</th><th>Nonce protects?</th><th>Mitigation</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>XSS injecting inline <code class="inline">&lt;script&gt;</code></td>
+          <td><span class="badge safe">Yes</span></td>
+          <td>&mdash;</td>
+        </tr>
+        <tr>
+          <td>Compromised CDN serving a modified script</td>
+          <td><span class="badge risky">No</span></td>
+          <td>Use SRI hashes (<code class="inline">integrity=</code> attribute)</td>
+        </tr>
+        <tr>
+          <td>Compromised npm package in your bundle</td>
+          <td><span class="badge risky">No</span></td>
+          <td>DepCheck + SRI on CDN assets</td>
+        </tr>
+        <tr>
+          <td><code class="inline">eval()</code> executing injected strings</td>
+          <td><span class="badge risky">No</span></td>
+          <td>Remove <code class="inline">'unsafe-eval'</code> from <code class="inline">script-src</code></td>
+        </tr>
+        <tr>
+          <td>Data URIs used as script sources</td>
+          <td><span class="badge risky">No</span></td>
+          <td>Remove <code class="inline">data:</code> from <code class="inline">script-src</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout info-callout">
+      <strong>Nonces close the inline-script XSS door.</strong> For external scripts, also add <code class="inline">integrity</code> attributes (SRI). See the <a href="subresource-integrity-sri.html">SRI guide</a>.
+    </div>
+
+    <h2 id="verify">Verify with HardenCheck</h2>
+    <p>HardenCheck detects <code class="inline">'unsafe-inline'</code> in your <code class="inline">script-src</code> as a critical policy weakness. After deploying nonces, verify your policy with HardenCheck &mdash; paste your response headers directly into the tool to see your updated CSP grade without modifying your site.</p>
+    <p>HardenCheck reports a higher score when it sees a nonce or hash pattern (<code class="inline">'nonce-'</code> or <code class="inline">'sha256-'</code> / <code class="inline">'sha384-'</code> / <code class="inline">'sha512-'</code>) in <code class="inline">script-src</code>. The easiest way to get your real headers is <code class="inline">curl -I https://your-site.com</code> and paste the output.</p>
+    <p style="margin:24px 0 8px"><a class="btn primary" href="../">Test my headers with HardenCheck &rarr;</a></p>
+
+    <h2 style="margin-top:48px">Related guides</h2>
+    <p>Nonces are one piece of a layered CSP strategy. These guides cover the surrounding territory:</p>
+    <div class="suite">
+      <a href="add-content-security-policy-header.html">
+        <span class="s-tag">Fix guide</span>
+        <span class="s-name">CSP basics</span>
+        <p>How to add a Content-Security-Policy header from scratch and what each directive controls.</p>
+      </a>
+      <a href="content-security-policy-strict-dynamic.html">
+        <span class="s-tag">Fix guide</span>
+        <span class="s-name">strict-dynamic guide</span>
+        <p>How <code>'strict-dynamic'</code> propagates trust through dynamically loaded scripts and why it pairs with nonces.</p>
+      </a>
+      <a href="csp-react-spa-app.html">
+        <span class="s-tag">Fix guide</span>
+        <span class="s-name">React / SPA guide</span>
+        <p>CSP in single-page apps &mdash; bundled scripts, dynamic imports, and why nonces are tricky without SSR.</p>
+      </a>
+      <a href="subresource-integrity-sri.html">
+        <span class="s-tag">Fix guide</span>
+        <span class="s-name">SRI guide</span>
+        <p>Nonces protect your inline scripts; SRI protects the CDN-loaded ones. Use both together for complete coverage.</p>
+      </a>
+    </div>
+
+    <h2 id="faq">Frequently asked questions</h2>
+    <div class="faq-section">
+      <details open>
+        <summary>What is a CSP nonce and how does it work?</summary>
+        <p>A nonce (number used once) is a cryptographically random, base64-encoded string generated fresh on every HTTP response. You include the same nonce value in the <code class="inline">Content-Security-Policy</code> header (as <code class="inline">'nonce-BASE64VALUE'</code> in <code class="inline">script-src</code>) and in the <code class="inline">nonce</code> attribute of each legitimate inline script tag. The browser only executes inline scripts whose nonce attribute matches the value in the header. Because the nonce changes on every request, an attacker who injects a <code class="inline">&lt;script&gt;</code> tag cannot know the current nonce and cannot make their injected script execute.</p>
+      </details>
+      <details>
+        <summary>Why is <code class="inline">'unsafe-inline'</code> in script-src so dangerous?</summary>
+        <p>Adding <code class="inline">'unsafe-inline'</code> to <code class="inline">script-src</code> allows <em>any</em> inline script on the page to execute &mdash; including one an attacker injected via XSS. It eliminates the most important protection that Content-Security-Policy provides. With <code class="inline">'unsafe-inline'</code>, a CSP still blocks scripts from unexpected external domains, so it is not entirely worthless, but it no longer defends against the scenario CSP was primarily designed for: an attacker injecting a script block into your page through a vulnerability. Nonces preserve that protection while still allowing your own inline scripts to run.</p>
+      </details>
+      <details>
+        <summary>How do I generate a secure nonce server-side?</summary>
+        <p>Use a cryptographically secure random number generator. In Node.js: <code class="inline">crypto.randomBytes(16).toString('base64')</code>. In Python: <code class="inline">base64.b64encode(os.urandom(16)).decode()</code>. In Ruby: <code class="inline">SecureRandom.base64(16)</code>. The nonce must be at least 128 bits (16 bytes) of entropy. It must be generated fresh on every HTTP response &mdash; never reused across requests, never hardcoded, and never derived from predictable data like timestamps or user IDs.</p>
+      </details>
+      <details>
+        <summary>Can I use a nonce on a fully static site?</summary>
+        <p>Not correctly. A static HTML file has a fixed nonce baked into its content. Once a user reads the page source, they know the nonce. Nonces are only secure when generated fresh per request by a server or edge function that injects the same value into both the HTTP header and the HTML. For fully static sites, use script hashes instead: compute SHA-256 of each inline script&rsquo;s exact content and include <code class="inline">'sha256-BASE64HASH'</code> in <code class="inline">script-src</code>.</p>
+      </details>
+      <details>
+        <summary>Does a nonce replace <code class="inline">'unsafe-inline'</code> completely?</summary>
+        <p>Yes, in modern browsers. When <code class="inline">script-src</code> contains a nonce (e.g. <code class="inline">'nonce-abc123'</code>), browsers treat <code class="inline">'unsafe-inline'</code> in the same <code class="inline">script-src</code> as if it were absent &mdash; the nonce takes precedence. The recommended pattern is: <code class="inline">script-src 'nonce-RANDOM' 'strict-dynamic' https: 'unsafe-inline'</code> &mdash; where the last two values exist only for older browser compatibility and are ignored by any browser that supports nonces.</p>
+      </details>
+      <details>
+        <summary>What is the difference between a nonce and a hash in CSP?</summary>
+        <p>Both allow specific inline scripts without <code class="inline">'unsafe-inline'</code>, but they work differently. A nonce is a per-request secret: a random value you generate for each response. A hash is based on the script&rsquo;s exact content: you compute SHA-256 of the script text and include the base64-encoded hash in <code class="inline">script-src</code>. Hashes are good for static inline scripts that never change; nonces are better for server-rendered content where the inline script body varies per request.</p>
+      </details>
+      <details>
+        <summary>Does HardenCheck check whether my CSP uses nonces?</summary>
+        <p>HardenCheck grades your CSP strength from the response headers. It flags the presence of <code class="inline">'unsafe-inline'</code> in <code class="inline">script-src</code> as a critical weakness and reports a higher score when it sees a nonce or hash pattern (<code class="inline">'nonce-'</code> or <code class="inline">'sha256-'</code> / <code class="inline">'sha384-'</code> / <code class="inline">'sha512-'</code> in <code class="inline">script-src</code>). To test your policy, paste your raw HTTP response headers into HardenCheck&rsquo;s paste mode.</p>
+      </details>
+    </div>
+  </div>
+</article>
+</main>
+
+<footer class="footer" role="contentinfo">
+  <div class="wrap foot">
+    <div>
+      <a class="brand small" href="../" aria-label="HardenCheck &mdash; homepage">
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 4 54 12 V30 C54 44 45 54 32 60 C19 54 10 44 10 30 V12 Z" fill="#cbd2da"/>
+          <path d="M32 10 48 16 V30 C48 41 41.5 49 32 54 C22.5 49 16 41 16 30 V16 Z" fill="#14181f"/>
+          <rect x="23" y="22" width="18" height="3.4" rx="1.7" fill="#faf8f4"/>
+          <rect x="23" y="29" width="13" height="3.4" rx="1.7" fill="#7d8893"/>
+          <path d="M24 37.5 L30 43.5 L42 31.5" fill="none" stroke="#bf6b3c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="wordmark">HardenCheck</span>
+      </a>
+      <p class="fine">A header &amp; cookie hardening check &mdash; not a full security audit or guarantee.</p>
+    </div>
+    <nav class="foot-nav" aria-label="Footer navigation">
+      <a href="../about.html">How it works</a>
+      <a href="add-content-security-policy-header.html">CSP basics</a>
+      <a href="content-security-policy-strict-dynamic.html">strict-dynamic guide</a>
+      <a href="csp-react-spa-app.html">React / SPA guide</a>
+      <a href="enable-hsts-header.html">HSTS guide</a>
+      <a href="x-frame-options-vs-csp-frame-ancestors.html">X-Frame-Options guide</a>
+      <a href="x-content-type-options-nosniff.html">X-Content-Type-Options</a>
+      <a href="referrer-policy-header.html">Referrer-Policy guide</a>
+      <a href="permissions-policy-header.html">Permissions-Policy guide</a>
+      <a href="fix-cors-misconfiguration.html">CORS guide</a>
+      <a href="subresource-integrity-sri.html">SRI guide</a>
+      <a href="csp-nonce-inline-scripts.html" aria-current="page">CSP nonce guide</a>
+      <a href="https://labs.copperbaytech.com/shipsafe/" target="_blank" rel="noopener noreferrer">ShipSafe</a>
+      <a href="https://labs.copperbaytech.com/leakcheck/" target="_blank" rel="noopener noreferrer">LeakCheck</a>
+      <a href="https://labs.copperbaytech.com/exposurecheck/" target="_blank" rel="noopener noreferrer">ExposureCheck</a>
+      <a href="https://labs.copperbaytech.com/depcheck/" target="_blank" rel="noopener noreferrer">DepCheck</a>
+      <a href="https://copperbaytech.com" target="_blank" rel="noopener noreferrer">Secure my project &rarr;</a>
+    </nav>
+  </div>
+  <div class="wrap">
+    <p class="madeby">A <a href="https://copperbaytech.com" target="_blank" rel="noopener noreferrer">Copper Bay Labs</a> product.
+    <span class="disclaimer">This is a free hardening tool, not professional security advice.</span></p>
+  </div>
+</footer>
+
+</body>
+</html>
